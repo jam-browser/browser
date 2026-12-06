@@ -476,6 +476,7 @@ jamApp.onExtCloseTab((wcId) => {
 $('#ext-store').addEventListener('click', () => createTab('https://chromewebstore.google.com/'));
 jamApp.onNavBlocked((url) => blockedNav(url));
 jamApp.onShortcut((action) => {
+  if (window.shortform && shortform.onShortcut(action)) return; // 🎞 숏폼 화면이 보이면 그 칸에
   const i = tabs.indexOf(activeTab);
   switch (action) {
     case 'new-tab': createTab(); break;
@@ -501,7 +502,7 @@ document.addEventListener('keydown', (e) => {
   if (ctrl && e.shiftKey && key === 'l') { e.preventDefault(); account.lockNow(); }
   else if (ctrl && e.shiftKey && key === 'p') { e.preventDefault(); account.open(); }
   else if (ctrl && key === 't') { e.preventDefault(); createTab(); }
-  else if (ctrl && key === 'w') { e.preventDefault(); if (activeTab) closeTab(activeTab); }
+  else if (ctrl && key === 'w') { e.preventDefault(); if (window.shortform && shortform.onShortcut('close-tab')) return; if (activeTab) closeTab(activeTab); }
   else if (ctrl && key === 'l') { e.preventDefault(); $('#url').focus(); }
   else if (ctrl && key === 'j') { e.preventDefault(); togglePanel(); }
 });

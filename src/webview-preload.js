@@ -1438,10 +1438,11 @@ ipcRenderer.on('jam:ping-view', (_e, d) => {
 // 🎞 숏폼 모아보기 (릴스 · 쇼츠 · 틱톡): 앱의 숏폼 화면이 'shortform:config' 를 보낸 탭에서만 동작.
 //  - 지금 보는 영상이 끝까지 재생되면(반복 재생이면 한 바퀴 돌면) 다음 영상으로
 //  - 소리 크기: 앱이 정한 값으로 모든 영상에 적용 (기본 25%)
+//  - 숨김 · 자리 비움이면 영상을 멈추고, 풀리면 이어서
 //  - 일반 탭에는 아무 영향 없음 (설정을 받기 전에는 아무것도 하지 않음)
 // ======================================================================
 (() => {
-  let cfg = null; // { on, auto, sound, volume (0~1), noVideoSec, paused }
+  let cfg = null; // { on, auto, sound, volume (0~1), noVideoSec, paused, idle }
   const H = location.hostname;
   let SITE = /(^|\.)instagram\.com$/.test(H) ? 'instagram'
     : /(^|\.)youtube\.com$/.test(H) ? 'youtube'
@@ -1449,7 +1450,7 @@ ipcRenderer.on('jam:ping-view', (_e, d) => {
   // 자동 넘김을 하는 화면 (프로필 · 검색 같은 다른 화면에서는 쉼)
   function activePage() {
     const p = location.pathname;
-    if (SITE === 'instagram') return /^\/reels?\//.test(p);
+    if (SITE === 'instagram') return /^\/reels?(\/|$)/.test(p);
     if (SITE === 'youtube') return /^\/shorts(\/|$)/.test(p);
     if (SITE === 'tiktok') return /^\/(foryou|following|friends|explore)?\/?$/.test(p) || /^\/@[^/]+\/(video|photo)\//.test(p);
     return false;
@@ -1459,10 +1460,27 @@ ipcRenderer.on('jam:ping-view', (_e, d) => {
     youtube: ['#navigation-button-down button', 'button[aria-label="Next video"]', 'button[aria-label="다음 동영상"]'],
     tiktok: ['button[data-e2e="arrow-right"]', 'button[aria-label="Go to next video"]', 'button[aria-label="다음 동영상으로 이동"]', 'button[aria-label="다음 동영상"]'],
   };
-  // 넘기는 방법 순서: 앞 방법이 안 먹혔으면(같은 영상에서 또 넘기게 되면) 다음 방법으로
+  // 넘기는 방법 순서: 앞 방법이 안 먹혔으면(같은 영상에서 또 넘기게 되면) 그다음 방법으로
   const METHODS = { instagram: ['scroll', 'key'], youtube: ['button', 'key', 'scroll'], tiktok: ['button', 'key', 'scroll'], other: ['scroll', 'key'] };
+  const LOADING_MAX = 15000; // 처음 영상이 이 시간 안에 안 나오면 '영상 없음' 으로 다룸 (첫 게시물이 사진인 경우)
+
+  // ---------- 사용자 입력 ----------
+  let ownKeyUntil = 0; // 넘기려고 보낸 ↓ 키는 사용자 입력이 아님
+  let lastUserInput = 0;
+  let lastActivitySent = 0;
+  const onUserInput = (e) => {
+    if (!cfg || !e.isTrusted) return;
+    if (e.type === 'keydown' && Date.now() < ownKeyUntil) return;
+    const now = Date.now();
+    if (e.type !== 'pointermove') lastUserInput = now; // 사용자가 직접 되감기 등을 했는지 판단용
+    if (now - lastActivitySent < 10000) return; // 자리 비움 판단용 알림은 10초에 한 번까지
+    lastActivitySent = now;
+    send('shortform:activity', now);
+  };
+  for (const ev of ['pointermove', 'pointerdown', 'wheel', 'keydown', 'touchstart']) window.addEventListener(ev, onUserInput, { capture: true, passive: true });
 
   // ---------- 다 봤는지: 'ended' 또는 끝부분 → 처음으로 돌아감(반복 재생) ----------
+  //  페이지 스크립트가 만든 가짜 이벤트(isTrusted=false)는 무시 (가짜 'ended' 로 ↓ 키 입력을 일으키지 못하게)
   const vstate = new WeakMap();
   const vs = (v) => {
     let s = vstate.get(v);
@@ -1471,49 +1489,72 @@ ipcRenderer.on('jam:ping-view', (_e, d) => {
   };
   const isVideo = (t) => t instanceof HTMLVideoElement;
   const isMedia = (t) => t instanceof HTMLMediaElement;
-  document.addEventListener('ended', (e) => { if (cfg && isVideo(e.target)) vs(e.target).loops++; }, true);
+  document.addEventListener('ended', (e) => { if (cfg && e.isTrusted && isVideo(e.target)) vs(e.target).loops++; }, true);
   document.addEventListener('timeupdate', (e) => {
     const v = e.target;
-    if (!cfg || !isVideo(v)) return;
+    if (!cfg || !e.isTrusted || !isVideo(v)) return;
     const s = vs(v);
     const t = v.currentTime;
     const d = v.duration;
     if (Number.isFinite(d) && d > 0 && s.last >= Math.max(d * 0.75, d - 1.5) && t <= Math.min(1.5, d * 0.25)) s.loops++;
     s.last = t;
   }, true);
+  // 사용자가 직접 앞으로 되감으면 반복으로 세지 않음 (반복 재생이 처음으로 가는 것과 구분: 방금 사용자 입력이 있었는지)
+  document.addEventListener('seeking', (e) => {
+    if (cfg && isVideo(e.target) && Date.now() - lastUserInput < 1500) vs(e.target).last = 0;
+  }, true);
   // 같은 video 에 다른 영상이 들어오면 기록 초기화
-  document.addEventListener('loadstart', (e) => { if (cfg && isVideo(e.target)) vs(e.target).last = 0; }, true);
+  document.addEventListener('loadstart', (e) => {
+    if (!cfg || !isMedia(e.target)) return;
+    if (isVideo(e.target)) vs(e.target).last = 0;
+    unmutedGen.delete(e.target);
+  }, true);
 
-  // ---------- 사용자 입력 알림 (자리 비움 판단용, 10초에 한 번까지) ----------
-  let ownKeyUntil = 0;
-  let lastActivitySent = 0;
-  const onUserInput = (e) => {
-    if (!cfg || !e.isTrusted) return;
-    if (e.type === 'keydown' && Date.now() < ownKeyUntil) return; // 넘기려고 보낸 ↓ 키는 사용자 입력이 아님
-    const now = Date.now();
-    if (now - lastActivitySent < 10000) return;
-    lastActivitySent = now;
-    send('shortform:activity', now);
-  };
-  for (const ev of ['pointermove', 'pointerdown', 'wheel', 'keydown', 'touchstart']) window.addEventListener(ev, onUserInput, { capture: true, passive: true });
-
-  // ---------- 소리 크기 ----------
-  const unmutedOnce = new WeakSet();
+  // ---------- 소리 크기 · 소리 켜기 ----------
+  //  🔊 를 켤 때마다(soundGen) 사이트가 음소거로 시작한 영상을 한 번 소리 켬 (그 뒤 사이트에서 직접 끄면 그대로 둠).
+  //  이 화면에 사용자 동작이 한 번도 없으면 브라우저가 소리 있는 재생을 막으므로 건드리지 않음 (앱의 🔊 버튼이 동작을 넘겨 줌)
+  let soundGen = 0;
+  const unmutedGen = new WeakMap();
   function applyVolume(m) {
     if (!cfg || !isMedia(m)) return;
     const want = Math.min(1, Math.max(0, Number(cfg.volume)));
     if (Number.isFinite(want) && Math.abs(m.volume - want) > 0.005) {
       try { m.volume = want; } catch {}
     }
-    // 🔊 를 켠 화면: 사이트가 음소거로 시작한 영상은 한 번만 소리를 켬 (그 뒤 사이트에서 직접 끄면 그대로 둠).
-    //  사용자가 이 화면을 한 번도 누르지 않았으면 브라우저가 소리 있는 재생을 막으므로 건드리지 않음
-    if (cfg.sound && m.muted && !unmutedOnce.has(m) && navigator.userActivation && navigator.userActivation.hasBeenActive) {
-      unmutedOnce.add(m);
+    if (cfg.sound && m.muted && unmutedGen.get(m) !== soundGen && navigator.userActivation && navigator.userActivation.hasBeenActive) {
+      unmutedGen.set(m, soundGen);
       m.muted = false;
     }
   }
-  for (const ev of ['play', 'loadedmetadata', 'volumechange']) document.addEventListener(ev, (e) => applyVolume(e.target), true);
-  const applyAllVolumes = () => document.querySelectorAll('video, audio').forEach(applyVolume);
+  // 숨김 · 자리 비움 동안 새로 재생을 시작하면(사이트 자동재생) 바로 멈춤
+  const holding = () => !!(cfg && (cfg.paused || cfg.idle));
+  const heldMedia = new Set(); // 멈춘 동안 우리가 세운 영상 → 풀리면 다시 재생
+  document.addEventListener('play', (e) => {
+    const m = e.target;
+    if (!isMedia(m)) return;
+    if (holding()) {
+      heldMedia.add(m);
+      m.pause();
+      return;
+    }
+    applyVolume(m);
+  }, true);
+  for (const ev of ['loadedmetadata', 'volumechange']) document.addEventListener(ev, (e) => applyVolume(e.target), true);
+  const allMedia = () => document.querySelectorAll('video, audio');
+  const applyAllVolumes = () => allMedia().forEach(applyVolume);
+  function hold(on) {
+    if (on) {
+      for (const m of allMedia()) {
+        if (!m.paused) {
+          heldMedia.add(m);
+          m.pause();
+        }
+      }
+    } else {
+      for (const m of heldMedia) if (m.isConnected) m.play().catch(() => {});
+      heldMedia.clear();
+    }
+  }
 
   // ---------- 지금 영상 ----------
   function visiblePx(r) {
@@ -1523,14 +1564,19 @@ ipcRenderer.on('jam:ping-view', (_e, d) => {
   }
   const bigVideos = () => [...document.querySelectorAll('video')].filter((v) => {
     const r = v.getBoundingClientRect();
-    return r.width > 120 && r.height > 120 && getComputedStyle(v).visibility !== 'hidden';
+    if (r.width <= 120 || r.height <= 120) return false;
+    const st = getComputedStyle(v);
+    return st.visibility !== 'hidden' && Number(st.opacity) > 0.05;
   });
+  // 가장 많이 보이는 영상, 재생 중인 영상을 먼저 (미리 불러 둔 영상 · 배경용 영상보다)
   function mostVisibleVideo() {
     let best = null;
-    let bestPx = 0;
+    let bestScore = 0;
     for (const v of bigVideos()) {
       const px = visiblePx(v.getBoundingClientRect());
-      if (px > bestPx) { best = v; bestPx = px; }
+      if (!px) continue;
+      const score = px * (!v.paused ? 2 : 1) * (v.readyState > 0 ? 1 : 0.5);
+      if (score > bestScore) { best = v; bestScore = score; }
     }
     return best;
   }
@@ -1542,7 +1588,7 @@ ipcRenderer.on('jam:ping-view', (_e, d) => {
   let methodIdx = 0;
   let noVideoSince = 0;
   let seenVideo = false; // 페이지를 불러오는 중에 '영상 없음' 으로 넘기지 않게
-  let pausedByUs = null;
+  let pageSince = 0; // 자동 넘김 화면에 들어온 때 (처음 불러오기 상한용)
   let pendingNextAt = 0; // 다 본 뒤 조금(무작위 0.6~2.2초) 있다가 넘김 — 기계처럼 딱딱 넘기지 않게
   const resetCurrent = () => { cur.video = null; cur.id = null; noVideoSince = 0; pendingNextAt = 0; };
   function setCurrent(v, now) {
@@ -1581,14 +1627,16 @@ ipcRenderer.on('jam:ping-view', (_e, d) => {
     }
     if (m === 'key') { ownKeyUntil = Date.now() + 1500; send('shortform:key', 'Down'); return true; } // 앱이 진짜 ↓ 키 입력을 보냄
     if (m === 'scroll') {
-      if (v) {
-        const r = v.getBoundingClientRect();
+      // 기준: 지금 영상, 없으면(사진 게시물) 화면 가운데 요소
+      const anchor = v || document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+      if (anchor) {
+        const r = anchor.getBoundingClientRect();
         const below = bigVideos()
-          .filter((o) => o !== v && o.getBoundingClientRect().top > r.top + r.height * 0.5)
+          .filter((o) => o !== v && o.getBoundingClientRect().top > r.top + Math.min(r.height, innerHeight) * 0.5)
           .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
         if (below.length) { below[0].scrollIntoView({ behavior: 'smooth', block: 'center' }); return true; }
       }
-      const sc = scrollParent(v);
+      const sc = scrollParent(anchor);
       if (sc) sc.scrollBy({ top: sc.clientHeight, behavior: 'smooth' });
       else window.scrollBy({ top: innerHeight, behavior: 'smooth' });
       return true;
@@ -1598,12 +1646,17 @@ ipcRenderer.on('jam:ping-view', (_e, d) => {
   function goNext(now) {
     const v = cur.video;
     const id = identity(v);
-    methodIdx = id === lastAdvanceId ? methodIdx + 1 : 0;
-    lastAdvanceId = id;
     const list = METHODS[SITE];
+    // 같은 영상에서 또 넘기게 됐으면(지난 방법이 안 먹힘) 지난번에 실제로 쓴 방법의 다음부터
+    const start = id === lastAdvanceId ? methodIdx + 1 : 0;
+    lastAdvanceId = id;
     for (let i = 0; i < list.length; i++) {
-      const m = list[(methodIdx + i) % list.length];
-      if (tryMethod(m, v)) { send('shortform:next', m); break; }
+      const k = (start + i) % list.length;
+      if (tryMethod(list[k], v)) {
+        methodIdx = k;
+        send('shortform:next', list[k]);
+        break;
+      }
     }
     cooldownUntil = now + 1500;
     resetCurrent();
@@ -1622,14 +1675,20 @@ ipcRenderer.on('jam:ping-view', (_e, d) => {
     if (cfg.paused) return status('숨김 — 멈춤');
     if (cfg.idle) { pendingNextAt = 0; return status('💤 자리 비움 — 멈춤 (마우스를 움직이면 다시)'); }
     if (!cfg.on || !cfg.auto) { resetCurrent(); return status('자동 넘김 꺼짐'); }
-    if (!activePage()) { resetCurrent(); return status(PAGE_HINT[SITE]); }
-    if (document.hidden) return status('창이 최소화돼서 멈춤');
-    if (isTyping()) return status('입력 중이라 잠시 멈춤');
+    if (!activePage()) {
+      resetCurrent();
+      seenVideo = false;
+      pageSince = 0;
+      return status(PAGE_HINT[SITE]);
+    }
+    if (document.hidden) { pendingNextAt = 0; return status('창이 최소화돼서 멈춤'); }
+    if (isTyping()) { pendingNextAt = 0; return status('입력 중이라 잠시 멈춤'); }
     const now = performance.now();
+    if (!pageSince) pageSince = now;
     if (now < cooldownUntil) return;
     const v = pickCurrent(now);
     if (!v) {
-      if (!seenVideo) return status('영상 불러오는 중…');
+      if (!seenVideo && now - pageSince < LOADING_MAX) return status('영상 불러오는 중…');
       if (!noVideoSince) noVideoSince = now;
       const left = cfg.noVideoSec - (now - noVideoSince) / 1000;
       if (left <= 0) { noVideoSince = 0; return goNext(now); }
@@ -1638,7 +1697,8 @@ ipcRenderer.on('jam:ping-view', (_e, d) => {
     noVideoSince = 0;
     seenVideo = true;
     if (now - cur.since < 1000) cur.base = vs(v).loops; // 막 바뀐 직후의 반복 기록은 기준점으로만
-    if (vs(v).loops > cur.base) {
+    // 다 봄: 한 바퀴 돌았거나, 반복이 아닌 영상이 끝나 멈춰 있음 (넘기기가 안 먹혀 같은 영상에 남은 경우도)
+    if (vs(v).loops > cur.base || (v.ended && !v.loop)) {
       if (!pendingNextAt) pendingNextAt = now + 600 + Math.random() * 1600;
       if (now >= pendingNextAt) return goNext(now);
     }
@@ -1654,8 +1714,9 @@ ipcRenderer.on('jam:ping-view', (_e, d) => {
   ipcRenderer.on('shortform:config', (_e, c) => {
     if (!c || typeof c !== 'object') return;
     // 자동 테스트: 내 PC 의 흉내 페이지(127.0.0.1 · localhost)에서만 어느 사이트처럼 다룰지 앱이 정할 수 있음
-    if (c.testSite && METHODS[c.testSite] && /^(127\.0\.0\.1|localhost)$/.test(H)) SITE = c.testSite;
-    const wasPaused = !!(cfg && cfg.paused);
+    if (typeof c.testSite === 'string' && Object.prototype.hasOwnProperty.call(METHODS, c.testSite) && /^(127\.0\.0\.1|localhost)$/.test(H)) SITE = c.testSite;
+    const prev = cfg;
+    const wasHolding = holding();
     cfg = {
       on: !!c.on,
       auto: c.auto !== false,
@@ -1665,15 +1726,11 @@ ipcRenderer.on('jam:ping-view', (_e, d) => {
       paused: !!c.paused,
       idle: !!c.idle, // 자리 비움: 앱이 오래 아무 입력이 없다고 알려 줌
     };
-    // 숏폼 화면을 숨기면 지금 영상을 멈추고, 다시 열면 이어서 재생
-    if (cfg.paused && !wasPaused) {
-      const v = mostVisibleVideo();
-      if (v && !v.paused) { pausedByUs = v; v.pause(); }
-    } else if (!cfg.paused && wasPaused && pausedByUs) {
-      pausedByUs.play().catch(() => {});
-      pausedByUs = null;
-    }
-    resetCurrent();
+    if (cfg.sound && !(prev && prev.sound)) soundGen++; // 🔊 를 켤 때마다 음소거된 영상을 다시 한 번 켬
+    // 숨김 · 자리 비움이면 재생 중인 영상을 모두 멈추고, 풀리면 이어서
+    if (holding() !== wasHolding) hold(holding());
+    // 넘기기 상태는 켜고 끄기 · 숨김 · 자리 비움이 바뀔 때만 처음부터 (소리 크기 등을 바꿔도 기다리던 넘김은 그대로)
+    if (!prev || prev.on !== cfg.on || prev.auto !== cfg.auto || prev.paused !== cfg.paused || prev.idle !== cfg.idle) resetCurrent();
     applyAllVolumes();
     if (!timer) timer = setInterval(tick, 400);
   });

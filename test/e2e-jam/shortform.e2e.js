@@ -197,9 +197,19 @@ async function waitFor(fn, ms, what) {
   expect(m.instagram === false && m.youtube === true && m.tiktok === true, `default mute state wrong: ${JSON.stringify(m)}`);
   await A.ev(`document.querySelector('.sf-pane[data-site="youtube"] [data-a="sound"]').click(); document.querySelector('.sf-pane[data-site="tiktok"] [data-a="sound"]').click(); 1`);
   m = await waitFor(async () => { const x = await muted(); return !x.instagram && !x.youtube && !x.tiktok && x; }, 3000, 'three panes with sound');
+  // 🔊 를 누르면 사이트가 음소거로 시작한 영상도 소리가 켜짐 (칸 안을 한 번도 누르지 않았어도)
+  await waitFor(async () => (await yt.ev(`document.querySelector('video').muted`)) === false && (await tt.ev(`document.querySelector('video').muted`)) === false, 5000, 'site-muted video unmuted by 🔊');
   await A.ev(`document.querySelector('.sf-pane[data-site="tiktok"] [data-a="sound"]').click(); 1`);
   m = await waitFor(async () => { const x = await muted(); return !x.instagram && !x.youtube && x.tiktok && x; }, 3000, 'tiktok muted again');
-  step('sound on in 2–3 panes at once, each toggled on its own');
+  step('sound on in 2–3 panes at once, each toggled on its own; 🔊 also unmutes the site’s muted video');
+
+  // 칸 하나 숨기기: 그 칸은 음소거 + 멈춤, 다시 보이면 이어서
+  await A.ev(`document.querySelector('#shortform .sf-checks input[data-id="instagram"]').click(); 1`);
+  await waitFor(async () => (await muted()).instagram === true, 3000, 'hidden pane muted');
+  await waitFor(async () => (await ig.ev(`[...document.querySelectorAll('video')].every((v) => v.paused)`)) === true, 3000, 'hidden pane paused');
+  await A.ev(`document.querySelector('#shortform .sf-checks input[data-id="instagram"]').click(); 1`);
+  await waitFor(async () => (await muted()).instagram === false && (await ig.ev(`[...document.querySelectorAll('video')].some((v) => !v.paused)`)) === true, 5000, 'pane shown again plays');
+  step('hiding one pane mutes and pauses it; showing it again resumes');
 
   // 4) 다 보면 다음으로 (2초 영상 · 넘기기 전 0.6~2.2초 · 넘긴 뒤 1.5초 쉼 → 한 번에 약 4~6초)
   const advs = async () => ({ yt: await yt.ev('window.__adv.length'), ig: await ig.ev('window.__adv.length'), tt: await tt.ev('window.__adv.length') });
@@ -220,6 +230,12 @@ async function waitFor(fn, ms, what) {
   }
   step(`videos advance after they finish (${secs.toFixed(0)}s for 2+ each · shorts=button · reels=scroll · tiktok=real ↓ key · no double skips) ${JSON.stringify(after)}`);
 
+  // 반복하지 않는 영상: 끝나서 멈춰 있으면 넘김
+  const n0 = await tt.ev('window.__adv.length');
+  await tt.ev(`(() => { const v = document.querySelector('video'); v.loop = false; v.currentTime = 0; return 1; })()`);
+  await waitFor(async () => (await tt.ev('window.__adv.length')) > n0, 10000, 'non-looping video advances after it ends');
+  step('a non-looping video that ends also advances');
+
   // ⏭ 바로 다음
   const s0 = await yt.ev('window.__adv.length');
   await A.ev(`document.querySelector('.sf-pane[data-site="youtube"] [data-a="skip"]').click(); 1`);
@@ -230,12 +246,14 @@ async function waitFor(fn, ms, what) {
   await A.ev(`shortform._setLastActivity(Date.now() - 31 * 60000); 1`);
   await waitFor(() => A.ev(`shortform.isIdle() && Object.values(shortform.debug()).every((p) => p.status.includes('자리 비움'))`), 3000, 'idle pause');
   const idleBefore = await advs();
+  await waitFor(async () => (await yt.ev(`document.querySelector('video').paused`)) === true && (await muted()).youtube === true, 3000, 'idle pauses + mutes');
   await sleep(7000);
   const idleAfter = await advs();
   expect(JSON.stringify(idleBefore) === JSON.stringify(idleAfter), `advanced while idle: ${JSON.stringify(idleBefore)} → ${JSON.stringify(idleAfter)}`);
   await A.ev(`document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true })); 1`);
   await waitFor(() => A.ev(`!shortform.isIdle() && Object.values(shortform.debug()).every((p) => p.status.startsWith('🎬'))`), 5000, 'resume after input');
-  step('no input for the set minutes → all panes pause ("자리 비움"); moving the mouse resumes');
+  await waitFor(async () => (await yt.ev(`document.querySelector('video').paused`)) === false, 3000, 'video plays again after idle');
+  step('no input for the set minutes → all panes stop advancing, pause and mute ("자리 비움"); moving the mouse resumes');
 
   // 6) 숨기기: 멈춤 + 모두 음소거, 다시 열면 이어서 · 탭을 누르면 숨겨짐
   await A.ev(`document.querySelector('#shortform .sf-top button:last-child').click(); 1`);
@@ -246,7 +264,13 @@ async function waitFor(fn, ms, what) {
   await waitFor(async () => (await yt.ev(`document.querySelector('video').paused`)) === false, 3000, 'resumes when shown again');
   await A.ev(`activateTab(activeTab); 1`);
   expect(await A.ev(`document.querySelector('#shortform').hidden`), 'clicking a tab did not hide shortform');
-  step('closing (✕ or picking a tab) pauses and mutes all panes; 🎞 resumes');
+  // Ctrl+W (닫기 단축키)는 숏폼만 닫고 뒤의 탭은 그대로
+  await A.ev(`document.querySelector('#shortform-btn').click(); 1`);
+  const tabCount = await A.ev('tabs.length');
+  expect(await A.ev(`shortform.onShortcut('close-tab') && document.querySelector('#shortform').hidden`), 'close-tab shortcut did not close shortform');
+  expect((await A.ev('tabs.length')) === tabCount, 'close-tab shortcut closed a hidden tab');
+  expect((await A.ev(`shortform.onShortcut('reload')`)) === false, 'shortcuts should go to tabs when shortform is closed');
+  step('closing (✕, picking a tab or Ctrl+W) pauses and mutes all panes without touching tabs; 🎞 resumes');
 
   // 설정 저장
   const saved = await A.ev(`JSON.parse(localStorage.getItem('jam-shortform'))`);

@@ -8,9 +8,9 @@
 
 const shortform = (() => {
   const SITES = [
-    { id: 'instagram', name: 'Instagram 릴스', home: 'https://www.instagram.com/reels/' },
-    { id: 'youtube', name: 'YouTube 쇼츠', home: 'https://www.youtube.com/shorts' },
-    { id: 'tiktok', name: 'TikTok', home: 'https://www.tiktok.com/foryou' },
+    { id: 'instagram', name: 'Instagram 릴스', home: 'https://www.instagram.com/reels/', host: /(^|\.)instagram\.com$/ },
+    { id: 'youtube', name: 'YouTube 쇼츠', home: 'https://www.youtube.com/shorts', host: /(^|\.)youtube\.com$/ },
+    { id: 'tiktok', name: 'TikTok', home: 'https://www.tiktok.com/foryou', host: /(^|\.)tiktok\.com$/ },
   ];
   const CAP = 0.25; // 기본 최대 소리: 화면 소리 100 = 실제 25%
   const DEFAULTS = {
@@ -87,12 +87,14 @@ const shortform = (() => {
   });
   noVideo.addEventListener('change', () => {
     settings.noVideoSec = Math.min(60, Math.max(2, Math.round(Number(noVideo.value) || DEFAULTS.noVideoSec)));
+    noVideo.value = settings.noVideoSec; // 범위 밖 값은 고친 값으로 보여 줌
     save();
     render();
     pushAll();
   });
   idleInput.addEventListener('change', () => {
     settings.idleMin = Math.min(240, Math.max(5, Math.round(Number(idleInput.value) || DEFAULTS.idleMin)));
+    idleInput.value = settings.idleMin;
     save();
     render();
     checkIdle();
@@ -143,12 +145,7 @@ const shortform = (() => {
     wv.addEventListener('ipc-message', (e) => {
       if (e.channel === 'shortform:status') statusEl.textContent = String(e.args[0] || '');
       else if (e.channel === 'shortform:activity') noteActivity();
-      else if (e.channel === 'shortform:key') {
-        const keyCode = e.args[0] === 'Down' ? 'Down' : null; // 페이지가 보낼 수 있는 키는 ↓ 하나
-        if (!keyCode || !p.ready) return;
-        wv.sendInputEvent({ type: 'keyDown', keyCode });
-        wv.sendInputEvent({ type: 'keyUp', keyCode });
-      }
+      else if (e.channel === 'shortform:key') onKeyRequest(p, e.args[0]);
     });
     btn.auto.addEventListener('click', () => {
       settings.panes[site.id].auto = !settings.panes[site.id].auto;
@@ -161,7 +158,10 @@ const shortform = (() => {
       save();
       render();
       applyMute(p);
-      push(p);
+      // 소리를 켜면: 이 버튼 클릭을 칸 안의 사용자 동작으로 넘겨 줌 → 사이트가 음소거로 시작한 영상도 소리를 켤 수 있음
+      //  (브라우저는 사용자 동작이 없던 페이지에서 소리 켜기를 막음). 웹페이지 쪽 코드는 실행하지 않음
+      if (settings.panes[site.id].sound && p.ready) p.wv.executeJavaScript('0', true).catch(() => {}).finally(() => push(p));
+      else push(p);
     });
     vol.addEventListener('input', () => {
       settings.panes[site.id].volume = Math.min(100, Math.max(0, Math.round(Number(vol.value))));
@@ -179,9 +179,26 @@ const shortform = (() => {
     return p;
   }
 
+  // 페이지가 ↓ 키를 요청함 (사이트의 "다음" 버튼이 없을 때): 진짜 키 입력이라 사용자 동작으로 취급되므로 엄격하게 확인
+  //  - 페이지가 보낼 수 있는 키는 ↓ 하나 · 숏폼 화면과 이 칸이 보이고 자동 넘김 중 · 자리 비움 아님
+  //  - 이 칸의 사이트 주소일 때만 (테스트 흉내 페이지는 127.0.0.1) · 0.8초에 한 번까지
+  function onKeyRequest(p, key) {
+    const s = settings.panes[p.site.id];
+    if (key !== 'Down' || !p.ready || !shown || idle || !s.show || !settings.auto || !s.auto) return;
+    let host = '';
+    try { host = new URL(p.wv.getURL()).hostname; } catch {}
+    if (!(p.site.host.test(host) || (testSites[p.site.id] && host === '127.0.0.1'))) return;
+    const now = Date.now();
+    if (now - (p.lastKeyAt || 0) < 800) return;
+    p.lastKeyAt = now;
+    p.wv.sendInputEvent({ type: 'keyDown', keyCode: 'Down' });
+    p.wv.sendInputEvent({ type: 'keyUp', keyCode: 'Down' });
+  }
+
   function applyMute(p) {
     if (!p.ready) return;
-    try { p.wv.setAudioMuted(!shown || !settings.panes[p.site.id].sound); } catch {}
+    const s = settings.panes[p.site.id];
+    try { p.wv.setAudioMuted(!shown || idle || !s.show || !s.sound); } catch {}
   }
   function push(p) {
     if (!p.ready) return;
@@ -270,9 +287,25 @@ const shortform = (() => {
   $('#shortform-btn')?.addEventListener('click', () => (shown ? hide() : show()));
   render();
 
+  // 숏폼 화면이 보일 때 단축키는 뒤에 숨은 탭이 아니라 숏폼 칸에 (F5 · Alt+← · Alt+→ · F12) · Ctrl+W 는 숏폼 닫기
+  function onShortcut(action) {
+    if (!shown) return false;
+    const p = Object.values(panes).find((x) => x.wv === document.activeElement && x.ready);
+    switch (action) {
+      case 'close-tab': hide(); return true;
+      case 'reload': if (p) p.wv.reload(); return true;
+      case 'back': if (p && p.wv.canGoBack()) p.wv.goBack(); return true;
+      case 'forward': if (p && p.wv.canGoForward()) p.wv.goForward(); return true;
+      case 'devtools': if (p) p.wv.openDevTools(); return true;
+      case 'find': case 'zoom-in': case 'zoom-out': case 'zoom-reset': case 'bookmark': return true; // 숨은 탭에 적용되지 않게
+      default: return false;
+    }
+  }
+
   return {
     show,
     hide,
+    onShortcut,
     isShown: () => shown,
     // 테스트용: 각 화면 상태
     debug: () => Object.fromEntries(Object.values(panes).map((p) => [p.site.id, { ready: p.ready, status: p.statusEl.textContent, url: p.ready ? p.wv.getURL() : p.wv.getAttribute('src'), volume: realVolume(p.site.id), sound: settings.panes[p.site.id].sound, show: settings.panes[p.site.id].show }])),
