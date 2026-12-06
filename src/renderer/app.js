@@ -314,6 +314,7 @@ function activateTab(tab) {
   updateDrift();
   renderMinimap();
   ui.afterActivate(tab);
+  if (window.shortform) shortform.hide(); // 탭을 고르면 숏폼 화면은 숨김
   if (typeof updateClipSiteBanner === 'function') updateClipSiteBanner();
   renderLoginBanner();
   renderFollowFrame();
