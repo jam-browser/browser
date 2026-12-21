@@ -69,6 +69,7 @@ Invoke-WebRequest https://github.com/jam-browser/browser/releases/latest/downloa
 - **사이트 꾸미기**: 사이트별 CSS로 웹페이지 모양 바꾸기 (나에게만 적용)
 - **사용자 CSS**: 브라우저 화면 자체를 CSS로 꾸미기 · 설정 내보내기/가져오기
 - **탭**: 고정, 복제, 드래그 정렬, 분할 화면, 우클릭 메뉴, 닫은 탭 다시 열기
+- **🎞 숏폼 모아보기** (주소창 옆 🎞): 인스타 릴스 · 유튜브 쇼츠 · 틱톡을 한 화면에 나란히 띄우고, 영상을 다 보면 저절로 다음 영상으로. 로그인은 보통 탭과 같이 씀 (Google 로그인 대책 그대로). 소리는 칸마다 따로 켜고(여러 칸 동시에) 크기는 칸마다 0~100 — 기본은 100 = 실제 25%, "소리 제한 풀기" 로 100%까지. 사진처럼 영상이 없으면 정한 초 뒤 넘김, 입력이 오래 없으면(기본 30분) 자리 비움으로 멈춤, 넘기기 전 0.6~2.2초 쉼. 닫거나 탭을 누르면 멈추고 음소거
 - **기타**: 북마크, 방문 기록, 페이지 내 찾기, 사이트별 확대 기억, 전체 화면, 다운로드 목록, 자동 업데이트
 
 단축키: `Ctrl+T/W` 새 탭/닫기 · `Ctrl+Shift+T` 닫은 탭 열기 · `Ctrl+L` 주소창 · `Ctrl+D` 북마크 · `Ctrl+H` 기록 · `Ctrl+F` 찾기 · `Ctrl++/-/0` 확대/축소 · `Ctrl+J` Jam 패널 · `Ctrl+,` 설정 · `F11` 전체 화면
@@ -122,6 +123,7 @@ src/webview-preload.js     웹페이지 안: 커서·영역·스크롤·동영�
 src/renderer/app.js        탭 · 주소창 · Jam (암호화 통신, 로그인 대기, 따라가기, 오버레이)
 src/renderer/safety.js     클립보드 경고 · 다운로드 목록
 src/renderer/customize.js  설정 · 꾸미기 · 북마크 · 기록 · 찾기 · 확대 · 분할 화면 · 스피드 다이얼 · 업데이트 알림
+src/renderer/shortform.js  🎞 숏폼 모아보기 화면 (넘기기 · 소리 크기는 webview-preload.js 의 숏폼 부분)
 server/jam-server.js       호스트 PC 안에서 도는 Jam 방 서버 (인증·암호화·승인·권한·차단)
 server/relay-tunnel.js     호스트 PC ↔ 중계 서버 터널
 shared/                    같은 사이트 판단 · 로그인 주소 판별 · 암호화 (Node 쪽)
